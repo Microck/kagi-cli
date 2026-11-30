@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.24.2]
+
 ### Fixed
 
 - Documentation previews and browser checks now serve the static export, and demo images load without a Next.js image-optimization server.
