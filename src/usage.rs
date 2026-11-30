@@ -167,7 +167,8 @@ fn parse_usage_html(html: &str) -> Result<UsageReport, KagiError> {
         account_balance_usd: extract_first_decimal_after_label(
             &candidates,
             &ACCOUNT_BALANCE_LABELS,
-        ),
+        )
+        .or_else(|| extract_balance_from_count_box(&document)),
         next_renewal: extract_text_after_label(&candidates, &NEXT_RENEWAL_LABELS)
             .and_then(|text| extract_iso_date(&text))
             .or_else(|| extract_renewal_from_footer(&document)),
@@ -255,6 +256,28 @@ fn extract_ai_cost_from_count_box(document: &Html) -> Option<AiCostUsage> {
             used_usd: values[0],
             limit_usd: values[1],
         })
+    })
+}
+
+/// Extracts the account balance from a bare-currency billing count box without
+/// relying on its localized title.
+///
+/// A balance box renders a single dollar amount (`$0.07`) with no limit, which
+/// distinguishes it from the AI usage box (`$used/limit`) and the Starter count
+/// boxes (`3/300`). Used only when the labelled lookup found nothing, so an
+/// English or Norwegian page still reports the labelled value.
+fn extract_balance_from_count_box(document: &Html) -> Option<f64> {
+    let selector = Selector::parse(".billing_box_count_num").expect("static selector should parse");
+    document.select(&selector).find_map(|element| {
+        let text = normalize_space(&element.text().collect::<Vec<_>>().join(" "));
+        if !text.starts_with('$') || text.contains('/') {
+            return None;
+        }
+        let values = decimal_values(&text);
+        if values.len() != 1 {
+            return None;
+        }
+        Some(values[0])
     })
 }
 
@@ -843,8 +866,44 @@ mod tests {
 
         let report = parse_usage_html(html).expect("renewal alone should parse");
 
+        // The bare-currency box is the balance, not the AI cost: the AI cost
+        // box is the one carrying `$used/limit`.
         assert_eq!(report.ai_cost, None);
+        assert_eq!(report.account_balance_usd, Some(0.07));
         assert_eq!(report.next_renewal.as_deref(), Some("2026-09-19"));
+    }
+
+    /// Regression: a Starter account whose balance is only visible in the
+    /// localized page's markup must still report it. Previously the localized
+    /// fallback parsed the page without the balance, silently dropping a value
+    /// that is on screen.
+    #[test]
+    fn markup_fallback_reports_localized_balance() {
+        let html = r#"
+        <html><body>
+          <div class="billing_box">
+            <div class="billing_box_body">
+              <div class="billing_box_count_box">
+                <div class="billing_box_count_title"> 搜索 </div>
+                <div class="billing_box_count_num">3/300</div>
+              </div>
+              <div class="billing_box_count_box">
+                <div class="billing_box_count_title"> 账户余额 </div>
+                <div class="billing_box_count_num">$0.07</div>
+              </div>
+            </div>
+            <div class="billing_box_footer">
+              <div class="sec_1"><span> 下一次续费时间是 <b>2026-12-30</b> </span></div>
+            </div>
+          </div>
+        </body></html>
+        "#;
+
+        let report = parse_usage_html(html).expect("localized Starter page should parse");
+
+        assert_eq!(report.ai_cost, None);
+        assert_eq!(report.account_balance_usd, Some(0.07));
+        assert_eq!(report.next_renewal.as_deref(), Some("2026-12-30"));
     }
 
     /// Guards the shared AND-based logged-out detector: pages carrying any
