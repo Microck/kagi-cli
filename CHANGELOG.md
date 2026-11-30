@@ -3,7 +3,7 @@
 ### Fixed
 
 - Documentation previews and browser checks now serve the static export, and demo images load without a Next.js image-optimization server.
-- `kagi usage` works when the Kagi interface language is not English or Norwegian. AI cost, renewal date and the daily usage table are read from the billing page's markup when their translated labels are not recognized, instead of failing with "did not contain recognized usage details".
+- `kagi usage` works when the Kagi interface language is not English or Norwegian. AI cost, account balance, renewal date and the daily usage table are read from the billing page's markup when their translated labels are not recognized, instead of failing with "did not contain recognized usage details".
 
 ## [0.24.1]
 
