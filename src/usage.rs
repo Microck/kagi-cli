@@ -846,6 +846,37 @@ mod tests {
         );
     }
 
+    /// The fixed-order fallback is only safe when every data row really starts
+    /// with an ISO date. A table carrying a trailing total row must be skipped
+    /// rather than read as another day of usage.
+    #[test]
+    fn localized_table_fallback_requires_all_rows_to_start_with_a_date() {
+        let html = r#"
+        <html><body>
+          <table>
+            <thead>
+              <tr><th>日期（UTC）</th><th>搜索次数</th><th>人工智能成本（美元）</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>2026-11-30</td><td>131</td><td>0.284</td></tr>
+              <tr><td>合计</td><td>131</td><td>0.284</td></tr>
+            </tbody>
+          </table>
+          <div class="billing_box_footer">
+            <div class="sec_1"><span> 下一次续费时间是 <b>2026-12-30</b> </span></div>
+          </div>
+        </body></html>
+        "#;
+
+        let report = parse_usage_html(html).expect("page should still parse");
+
+        assert!(
+            report.daily_usage.is_empty(),
+            "a table with a non-date row must not be read in fixed column order, got {:?}",
+            report.daily_usage
+        );
+    }
+
     /// The markup fallback must not read Starter search counts or a bare
     /// balance as AI cost.
     #[test]
