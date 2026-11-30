@@ -158,15 +158,20 @@ fn parse_usage_html(html: &str) -> Result<UsageReport, KagiError> {
     let document = Html::parse_document(html);
     let candidates = text_candidates(&document);
 
+    // Labels follow the account's interface language, so each labelled field
+    // falls back to the page's language-independent markup when no known
+    // label matches.
     let report = UsageReport {
         plan: extract_plan(&candidates),
-        ai_cost: extract_ai_cost(&candidates),
+        ai_cost: extract_ai_cost(&candidates).or_else(|| extract_ai_cost_from_count_box(&document)),
         account_balance_usd: extract_first_decimal_after_label(
             &candidates,
             &ACCOUNT_BALANCE_LABELS,
-        ),
+        )
+        .or_else(|| extract_balance_from_count_box(&document)),
         next_renewal: extract_text_after_label(&candidates, &NEXT_RENEWAL_LABELS)
-            .and_then(|text| extract_iso_date(&text)),
+            .and_then(|text| extract_iso_date(&text))
+            .or_else(|| extract_renewal_from_footer(&document)),
         usage_period: extract_usage_period(&candidates),
         daily_usage: parse_daily_usage(&document),
     };
@@ -226,6 +231,65 @@ fn extract_ai_cost(candidates: &[String]) -> Option<AiCostUsage> {
             used_usd: values[0],
             limit_usd: values[1],
         })
+    })
+}
+
+/// Extracts the AI cost from the billing count box without relying on its
+/// localized title.
+///
+/// The paid-plan AI usage box renders `<span>$used</span>/limit`; it is the
+/// only count box whose value is a dollar amount over a limit. Starter count
+/// boxes (`3/300`) carry no currency sign, and a balance box (`$0.07`) has no
+/// limit, so neither is mistaken for AI cost.
+fn extract_ai_cost_from_count_box(document: &Html) -> Option<AiCostUsage> {
+    let selector = Selector::parse(".billing_box_count_num").expect("static selector should parse");
+    document.select(&selector).find_map(|element| {
+        let text = normalize_space(&element.text().collect::<Vec<_>>().join(" "));
+        if !text.starts_with('$') || !text.contains('/') {
+            return None;
+        }
+        let values = decimal_values(&text);
+        if values.len() != 2 {
+            return None;
+        }
+        Some(AiCostUsage {
+            used_usd: values[0],
+            limit_usd: values[1],
+        })
+    })
+}
+
+/// Extracts the account balance from a bare-currency billing count box without
+/// relying on its localized title.
+///
+/// A balance box renders a single dollar amount (`$0.07`) with no limit, which
+/// distinguishes it from the AI usage box (`$used/limit`) and the Starter count
+/// boxes (`3/300`). Used only when the labelled lookup found nothing, so an
+/// English or Norwegian page still reports the labelled value.
+fn extract_balance_from_count_box(document: &Html) -> Option<f64> {
+    let selector = Selector::parse(".billing_box_count_num").expect("static selector should parse");
+    document.select(&selector).find_map(|element| {
+        let text = normalize_space(&element.text().collect::<Vec<_>>().join(" "));
+        if !text.starts_with('$') || text.contains('/') {
+            return None;
+        }
+        let values = decimal_values(&text);
+        if values.len() != 1 {
+            return None;
+        }
+        Some(values[0])
+    })
+}
+
+/// Extracts the renewal date from the billing box footer without relying on
+/// its localized sentence (`Next renewal is <b>YYYY-MM-DD</b>`).
+fn extract_renewal_from_footer(document: &Html) -> Option<String> {
+    let selector = Selector::parse(".billing_box_footer b, .billing_box_footer strong")
+        .expect("static selector should parse");
+    document.select(&selector).find_map(|element| {
+        extract_iso_date(&normalize_space(
+            &element.text().collect::<Vec<_>>().join(" "),
+        ))
     })
 }
 
@@ -334,8 +398,10 @@ fn parse_daily_usage(document: &Html) -> Vec<DailyUsage> {
             .filter(|row| !row.is_empty())
             .collect::<Vec<_>>();
 
-        let Some((header_index, date_index, searches_index, cost_index)) =
-            rows.iter().enumerate().find_map(|(row_index, row)| {
+        let Some((header_index, date_index, searches_index, cost_index)) = rows
+            .iter()
+            .enumerate()
+            .find_map(|(row_index, row)| {
                 let date_index = row
                     .iter()
                     .position(|cell| cell.to_ascii_lowercase().contains("date"))?;
@@ -348,6 +414,7 @@ fn parse_daily_usage(document: &Html) -> Vec<DailyUsage> {
                 })?;
                 Some((row_index, date_index, searches_index, cost_index))
             })
+            .or_else(|| localized_usage_table_header(&rows))
         else {
             continue;
         };
@@ -377,6 +444,26 @@ fn parse_daily_usage(document: &Html) -> Vec<DailyUsage> {
     }
 
     Vec::new()
+}
+
+/// Locates the usage table's header when its titles are not in English.
+///
+/// Kagi always renders the usage table as three columns in the order date,
+/// searches, AI cost; only the titles are translated. A three-column table
+/// whose first row is a header and whose following rows start with an ISO
+/// date is read in that order.
+fn localized_usage_table_header(rows: &[Vec<String>]) -> Option<(usize, usize, usize, usize)> {
+    let (header, data) = rows.split_first()?;
+    if header.len() != 3
+        || extract_iso_date(&header[0]).is_some()
+        || data.is_empty()
+        || !data
+            .iter()
+            .all(|row| row.len() == 3 && extract_iso_date(&row[0]).is_some())
+    {
+        return None;
+    }
+    Some((0, 0, 1, 2))
 }
 
 /// Parses a search count while ignoring locale-specific grouping separators.
@@ -675,6 +762,148 @@ mod tests {
         assert_eq!(report.next_renewal, None);
         assert_eq!(report.usage_period, None);
         assert!(report.daily_usage.is_empty());
+    }
+
+    /// Regression: billing labels follow the account's interface language, so
+    /// a non-English page must parse from its markup instead of failing with
+    /// "did not contain recognized usage details".
+    #[test]
+    fn parses_non_english_billing_page_from_markup() {
+        // Mirrors the live page structure observed 2026-11-30 with the
+        // interface language set to Simplified Chinese.
+        let html = r#"
+        <html><body>
+          <div class="billing_box">
+            <div class="billing_box_header">
+              <div class="billing_box_title pl-4">
+                <span>Professional</span>
+                <span class="plan-desc"> $10 (+tax) per month </span>
+              </div>
+            </div>
+            <div class="billing_box_body">
+              <div class="billing_box_count_box">
+                <div class="billing_box_count_title"> AI使用情况（美元） </div>
+                <div class="billing_box_count_num"> <span >$0.28</span>/10.00 </div>
+              </div>
+              <div class="billing_box_usage_resets">每个计费周期重置为零</div>
+            </div>
+            <div class="billing_box_footer">
+              <div class="sec_1"><span> 下一次续费时间是 <b>2026-12-30</b> </span></div>
+              <div class="sec_2 mr-4"><div> 该账户还没有付款行为。 </div></div>
+            </div>
+          </div>
+        </body></html>
+        "#;
+
+        let report = parse_usage_html(html).expect("localized billing page should parse");
+
+        assert_eq!(report.plan.as_deref(), Some("Professional"));
+        assert_eq!(
+            report.ai_cost,
+            Some(AiCostUsage {
+                used_usd: 0.28,
+                limit_usd: 10.0,
+            })
+        );
+        assert_eq!(report.account_balance_usd, None);
+        assert_eq!(report.next_renewal.as_deref(), Some("2026-12-30"));
+    }
+
+    /// Verifies a usage table with translated column titles is read in Kagi's
+    /// fixed date, searches, AI cost order.
+    #[test]
+    fn parses_usage_table_with_translated_headers() {
+        let html = r#"
+        <html><body>
+          <table>
+            <thead>
+              <tr><th>日期（UTC）</th><th>搜索次数</th><th>人工智能成本（美元）</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>2026-11-30</td><td>131</td><td>0.284</td></tr>
+              <tr><td>2026-11-29</td><td>1,204</td><td>0.000</td></tr>
+            </tbody>
+          </table>
+        </body></html>
+        "#;
+
+        let report = parse_usage_html(html).expect("translated table should parse");
+
+        assert_eq!(
+            report.daily_usage,
+            vec![
+                DailyUsage {
+                    date: "2026-11-30".to_string(),
+                    searches: 131,
+                    ai_cost_usd: 0.284,
+                },
+                DailyUsage {
+                    date: "2026-11-29".to_string(),
+                    searches: 1204,
+                    ai_cost_usd: 0.0,
+                },
+            ]
+        );
+    }
+
+    /// The markup fallback must not read Starter search counts or a bare
+    /// balance as AI cost.
+    #[test]
+    fn markup_fallback_ignores_non_currency_count_boxes() {
+        let html = r#"
+        <html><body>
+          <div class="billing_box_count_box">
+            <div class="billing_box_count_title">検索</div>
+            <div class="billing_box_count_num">3/300</div>
+          </div>
+          <div class="billing_box_count_box">
+            <div class="billing_box_count_title">残高</div>
+            <div class="billing_box_count_num">$0.07</div>
+          </div>
+          <div class="billing_box_footer"><div class="sec_1"><span>次回更新 <b>2026-09-19</b></span></div></div>
+        </body></html>
+        "#;
+
+        let report = parse_usage_html(html).expect("renewal alone should parse");
+
+        // The bare-currency box is the balance, not the AI cost: the AI cost
+        // box is the one carrying `$used/limit`.
+        assert_eq!(report.ai_cost, None);
+        assert_eq!(report.account_balance_usd, Some(0.07));
+        assert_eq!(report.next_renewal.as_deref(), Some("2026-09-19"));
+    }
+
+    /// Regression: a Starter account whose balance is only visible in the
+    /// localized page's markup must still report it. Previously the localized
+    /// fallback parsed the page without the balance, silently dropping a value
+    /// that is on screen.
+    #[test]
+    fn markup_fallback_reports_localized_balance() {
+        let html = r#"
+        <html><body>
+          <div class="billing_box">
+            <div class="billing_box_body">
+              <div class="billing_box_count_box">
+                <div class="billing_box_count_title"> 搜索 </div>
+                <div class="billing_box_count_num">3/300</div>
+              </div>
+              <div class="billing_box_count_box">
+                <div class="billing_box_count_title"> 账户余额 </div>
+                <div class="billing_box_count_num">$0.07</div>
+              </div>
+            </div>
+            <div class="billing_box_footer">
+              <div class="sec_1"><span> 下一次续费时间是 <b>2026-12-30</b> </span></div>
+            </div>
+          </div>
+        </body></html>
+        "#;
+
+        let report = parse_usage_html(html).expect("localized Starter page should parse");
+
+        assert_eq!(report.ai_cost, None);
+        assert_eq!(report.account_balance_usd, Some(0.07));
+        assert_eq!(report.next_renewal.as_deref(), Some("2026-12-30"));
     }
 
     /// Guards the shared AND-based logged-out detector: pages carrying any
