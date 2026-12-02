@@ -836,7 +836,7 @@ where
         })?;
         pending.extend_from_slice(&chunk);
         while let Some(frame) = take_next_assistant_sse_frame(&mut pending)? {
-            if let Some(event) = parser.process_sse_frame(&frame)? {
+            if let Some(event) = parser.process_sse_frame(&frame, secrets)? {
                 on_event(&event)?;
             }
         }
@@ -848,7 +848,7 @@ where
             ))
         })?;
         if !tail.trim().is_empty()
-            && let Some(event) = parser.process_sse_frame(&tail)?
+            && let Some(event) = parser.process_sse_frame(&tail, secrets)?
         {
             on_event(&event)?;
         }
@@ -5328,7 +5328,11 @@ impl CurrentAssistantPromptParser {
         }
     }
 
-    fn apply_event(&mut self, event: CurrentAssistantTurnEvent) -> Result<(), KagiError> {
+    fn apply_event(
+        &mut self,
+        event: CurrentAssistantTurnEvent,
+        secrets: &[&str],
+    ) -> Result<(), KagiError> {
         let payload = event.payload;
         match event.kind.as_str() {
             "node.created" => {
@@ -5370,7 +5374,10 @@ impl CurrentAssistantPromptParser {
                 }
                 let completed: CurrentAssistantTurnCompletedPayload =
                     serde_json::from_value(payload).map_err(|error| {
-                        KagiError::Parse(format!("failed to parse Assistant turn usage: {error}"))
+                        KagiError::Parse(format!(
+                            "failed to parse Assistant turn usage: {}",
+                            redact_assistant_detail(&error.to_string(), secrets)
+                        ))
                     })?;
                 if let Some(usage) = completed.usage {
                     self.message.usage = Some(AssistantUsage {
@@ -5396,8 +5403,9 @@ impl CurrentAssistantPromptParser {
                     .and_then(Value::as_str)
                     .unwrap_or("unknown error");
                 return Err(KagiError::Config(format!(
-                    "Kagi Assistant turn {}: {code}",
-                    event.kind.trim_start_matches("turn.")
+                    "Kagi Assistant turn {}: {}",
+                    event.kind.trim_start_matches("turn."),
+                    redact_assistant_detail(code, secrets)
                 )));
             }
             _ => {}
@@ -5408,6 +5416,7 @@ impl CurrentAssistantPromptParser {
     fn process_sse_frame(
         &mut self,
         frame: &str,
+        secrets: &[&str],
     ) -> Result<Option<AssistantPromptStreamEvent>, KagiError> {
         let payload = frame
             .lines()
@@ -5421,11 +5430,12 @@ impl CurrentAssistantPromptParser {
         let frame: CurrentAssistantTurnStreamFrame =
             serde_json::from_str(&payload).map_err(|error| {
                 KagiError::Parse(format!(
-                    "failed to parse Assistant prompt stream frame: {error}"
+                    "failed to parse Assistant prompt stream frame: {}",
+                    redact_assistant_detail(&error.to_string(), secrets)
                 ))
             })?;
         if let Some(error) = frame.error.filter(|error| !error.trim().is_empty()) {
-            return Err(KagiError::Config(error));
+            return Err(KagiError::Config(redact_assistant_detail(&error, secrets)));
         }
         if let Some(title) = frame.title {
             self.thread.title = title;
@@ -5433,7 +5443,7 @@ impl CurrentAssistantPromptParser {
         let Some(event) = frame.event.filter(|_| !self.completed) else {
             return Ok(None);
         };
-        self.apply_event(event)?;
+        self.apply_event(event, secrets)?;
 
         let (md_delta, rendered) = number_citation_markers(
             &self.pending,
@@ -6934,6 +6944,42 @@ mod tests {
             .expect("complete frame should be returned");
         assert_eq!(frame, "data: {\"text\":\"hello 🙂\"}");
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn assistant_sse_errors_redact_both_session_cookies() {
+        let conversation = serde_json::from_value(json!({
+            "uuid": "thread",
+            "title": "New chat",
+            "created_at": "2026-07-25T00:00:00Z",
+            "updated_at": "2026-07-25T00:00:00Z"
+        }))
+        .unwrap();
+        let mut parser = super::CurrentAssistantPromptParser::new(
+            conversation,
+            "branch".into(),
+            "turn".into(),
+            "prompt".into(),
+            None,
+            None,
+        );
+        let secrets = ["assistant-secret", "kagi-secret"];
+        let echoed = "assistant-secret and kagi-secret";
+        for value in [
+            json!({"error": echoed}),
+            json!({"event": {"type": "turn.failed", "payload": {"error_code": echoed}}}),
+            json!(echoed),
+            json!({"event": {"type": "turn.completed", "payload": {"usage": echoed}}}),
+        ] {
+            let error = parser
+                .process_sse_frame(&format!("data: {value}"), &secrets)
+                .expect_err("frame should fail");
+            let message = error.to_string();
+            assert!(message.contains("[redacted]"), "{message}");
+            for secret in secrets {
+                assert!(!message.contains(secret), "{message}");
+            }
+        }
     }
 
     #[tokio::test]
