@@ -33,7 +33,7 @@ kagi assistant custom delete <ID_OR_NAME>
 
 **Required:** `KAGI_SESSION_TOKEN`
 
-The Assistant feature uses Kagi's authenticated web-product flow, not the paid public API token path.
+If the Assistant returns HTTP 401 with a working `KAGI_SESSION_TOKEN`, sign in to Kagi in your browser and open the Assistant. In your browser's developer tools, find `assistant_session` in the cookies for `kagi.com`. Set `KAGI_ASSISTANT_SESSION` to the cookie value in the environment where you run the CLI. Keep both values private. The CLI sends the extra cookie only to the configured Assistant endpoint.
 
 ## Prompt Mode
 
