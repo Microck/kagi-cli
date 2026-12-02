@@ -626,6 +626,7 @@ where
         ));
     }
 
+    let session = AssistantSession::from_env(token)?;
     let query = normalize_assistant_query(&request.query)?;
     let thread_id = normalize_assistant_thread_id(request.thread_id.as_deref())?;
     let attachments = request
@@ -656,10 +657,10 @@ where
         )
     };
     let existing = match thread_id.as_deref() {
-        Some(thread_id) => Some(open_current_assistant_conversation(thread_id, token).await?),
+        Some(thread_id) => Some(open_current_assistant_conversation(thread_id, &session).await?),
         None => None,
     };
-    let attachment_uuids = upload_current_assistant_attachments(attachments, token).await?;
+    let attachment_uuids = upload_current_assistant_attachments(attachments, &session).await?;
 
     let mut payload = Map::new();
     payload.insert("content".to_string(), Value::String(query.clone()));
@@ -692,9 +693,8 @@ where
         None => KAGI_ASSISTANT_CONVERSATIONS_PATH.to_string(),
     };
     let client = http::client_assistant_stream()?;
-    let response = client
-        .post(http::kagi_assistant_url(&path))
-        .header(header::COOKIE, format!("kagi_session={token}"))
+    let response = session
+        .request(&client, Method::POST, &path)
         .header(header::ACCEPT, "application/json")
         .header(header::CONTENT_TYPE, "application/json")
         .json(&Value::Object(payload))
@@ -702,7 +702,8 @@ where
         .await
         .map_err(map_transport_error)?;
     let started: CurrentAssistantTurnStartResponse =
-        read_current_assistant_json_response(response, "Assistant prompt", token).await?;
+        read_current_assistant_json_response(response, "Assistant prompt", &session.secrets())
+            .await?;
     let conversation = match (started.conversation, existing) {
         (Some(conversation), _) | (None, Some((conversation, _))) => conversation,
         (None, None) => {
@@ -712,12 +713,12 @@ where
         }
     };
 
-    let response = client
-        .get(http::kagi_assistant_url(&format!(
-            "/api/v2/turns/{}/stream",
-            started.assistant_turn_uuid
-        )))
-        .header(header::COOKIE, format!("kagi_session={token}"))
+    let response = session
+        .request(
+            &client,
+            Method::GET,
+            &format!("/api/v2/turns/{}/stream", started.assistant_turn_uuid),
+        )
         .header(header::ACCEPT, "text/event-stream")
         .send()
         .await
@@ -733,6 +734,7 @@ where
             request.model.clone(),
             selected_profile,
         ),
+        &session.secrets(),
         on_event,
     )
     .await
@@ -741,21 +743,27 @@ where
 /// Load v2 conversation metadata and its selected branch for a follow-up prompt.
 async fn open_current_assistant_conversation(
     thread_id: &str,
-    token: &str,
+    session: &AssistantSession<'_>,
 ) -> Result<(CurrentAssistantConversation, CurrentAssistantBranch), KagiError> {
     validate_current_assistant_path_id("assistant thread id", thread_id)?;
-    let response = http::client_assistant_stream()?
-        .get(http::kagi_assistant_url(&format!(
-            "/api/v2/conversations/{thread_id}/init"
-        )))
-        .header(header::COOKIE, format!("kagi_session={token}"))
+    let client = http::client_assistant_stream()?;
+    let response = session
+        .request(
+            &client,
+            Method::GET,
+            &format!("/api/v2/conversations/{thread_id}/init"),
+        )
         .header(header::ACCEPT, "application/json")
         .send()
         .await
         .map_err(map_transport_error)?;
     let initialized: CurrentAssistantConversationInitResponse =
-        read_current_assistant_json_response(response, "Assistant conversation init", token)
-            .await?;
+        read_current_assistant_json_response(
+            response,
+            "Assistant conversation init",
+            &session.secrets(),
+        )
+        .await?;
     let branch = initialized.selected_branch().ok_or_else(|| {
         KagiError::Parse("Assistant conversation did not include an active branch".to_string())
     })?;
@@ -764,7 +772,7 @@ async fn open_current_assistant_conversation(
 
 async fn upload_current_assistant_attachments(
     attachments: Vec<AssistantAttachmentPayload>,
-    token: &str,
+    session: &AssistantSession<'_>,
 ) -> Result<Vec<String>, KagiError> {
     let client = http::client_assistant_stream()?;
     let mut uuids = Vec::with_capacity(attachments.len());
@@ -777,16 +785,18 @@ async fn upload_current_assistant_attachments(
                     "invalid assistant attachment content type: {error}"
                 ))
             })?;
-        let response = client
-            .post(http::kagi_assistant_url("/api/upload"))
-            .header(header::COOKIE, format!("kagi_session={token}"))
+        let response = session
+            .request(&client, Method::POST, "/api/upload")
             .multipart(multipart::Form::new().part("file", part))
             .send()
             .await
             .map_err(map_transport_error)?;
-        let uploaded: CurrentAssistantUploadResponse =
-            read_current_assistant_json_response(response, "Assistant attachment upload", token)
-                .await?;
+        let uploaded: CurrentAssistantUploadResponse = read_current_assistant_json_response(
+            response,
+            "Assistant attachment upload",
+            &session.secrets(),
+        )
+        .await?;
         uuids.push(uploaded.uuid);
     }
     Ok(uuids)
@@ -795,6 +805,7 @@ async fn upload_current_assistant_attachments(
 async fn handle_current_assistant_prompt_stream<F>(
     response: reqwest::Response,
     mut parser: CurrentAssistantPromptParser,
+    secrets: &[&str],
     on_event: &mut F,
 ) -> Result<AssistantPromptResponse, KagiError>
 where
@@ -806,12 +817,12 @@ where
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
             return Err(KagiError::Auth(format!(
                 "invalid or expired Kagi session token for Assistant prompt stream: HTTP {status}{}",
-                assistant_error_suffix(&body)
+                assistant_error_suffix(&body, secrets)
             )));
         }
         return Err(KagiError::Network(format!(
             "Kagi Assistant prompt stream failed: HTTP {status}{}",
-            assistant_error_suffix(&body)
+            assistant_error_suffix(&body, secrets)
         )));
     }
 
@@ -825,7 +836,7 @@ where
         })?;
         pending.extend_from_slice(&chunk);
         while let Some(frame) = take_next_assistant_sse_frame(&mut pending)? {
-            if let Some(event) = parser.process_sse_frame(&frame)? {
+            if let Some(event) = parser.process_sse_frame(&frame, secrets)? {
                 on_event(&event)?;
             }
         }
@@ -837,7 +848,7 @@ where
             ))
         })?;
         if !tail.trim().is_empty()
-            && let Some(event) = parser.process_sse_frame(&tail)?
+            && let Some(event) = parser.process_sse_frame(&tail, secrets)?
         {
             on_event(&event)?;
         }
@@ -3601,6 +3612,62 @@ fn load_assistant_attachment(path: &Path) -> Result<AssistantAttachmentPayload, 
     })
 }
 
+struct AssistantSession<'a> {
+    token: &'a str,
+    assistant_cookie: String,
+    cookie: header::HeaderValue,
+}
+
+impl<'a> AssistantSession<'a> {
+    fn from_env(token: &'a str) -> Result<Self, KagiError> {
+        let invalid_cookie = || {
+            KagiError::Config(
+                "KAGI_ASSISTANT_SESSION must contain a valid cookie value".to_string(),
+            )
+        };
+        let cookie_value = match std::env::var("KAGI_ASSISTANT_SESSION") {
+            Ok(value) => value,
+            Err(std::env::VarError::NotPresent) => String::new(),
+            Err(std::env::VarError::NotUnicode(_)) => return Err(invalid_cookie()),
+        };
+        let assistant_cookie = cookie_value.trim();
+        // Cookie values exclude delimiters so the environment variable cannot add another cookie.
+        if !assistant_cookie
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b',' | b';' | b'\\'))
+        {
+            return Err(invalid_cookie());
+        }
+
+        let mut cookie = format!("kagi_session={token}");
+        if !assistant_cookie.is_empty() {
+            cookie.push_str("; assistant_session=");
+            cookie.push_str(assistant_cookie);
+        }
+        let mut cookie = header::HeaderValue::from_str(&cookie)
+            .map_err(|_| KagiError::Auth("invalid Kagi session token for Assistant".to_string()))?;
+        cookie.set_sensitive(true);
+        Ok(Self {
+            token,
+            assistant_cookie: assistant_cookie.to_owned(),
+            cookie,
+        })
+    }
+
+    fn request(&self, client: &Client, method: Method, path: &str) -> reqwest::RequestBuilder {
+        client
+            .request(method, http::kagi_assistant_url(path))
+            .header(header::COOKIE, self.cookie.clone())
+    }
+
+    fn secrets(&self) -> [&str; 2] {
+        let mut secrets = [self.token, self.assistant_cookie.as_str()];
+        // Redact the longer value first in case one cookie value contains the other.
+        secrets.sort_unstable_by_key(|secret| std::cmp::Reverse(secret.len()));
+        secrets
+    }
+}
+
 /// Fetch a session-authenticated Assistant JSON resource without exposing the token in diagnostics.
 async fn fetch_current_assistant_json<T>(
     path: &str,
@@ -3610,16 +3677,16 @@ async fn fetch_current_assistant_json<T>(
 where
     T: DeserializeOwned,
 {
+    let session = AssistantSession::from_env(token)?;
     let client = build_client()?;
-    let response = client
-        .get(http::kagi_assistant_url(path))
-        .header(header::COOKIE, format!("kagi_session={token}"))
+    let response = session
+        .request(&client, Method::GET, path)
         .header(header::ACCEPT, "application/json")
         .send()
         .await
         .map_err(map_transport_error)?;
 
-    read_current_assistant_json_response(response, surface, token).await
+    read_current_assistant_json_response(response, surface, &session.secrets()).await
 }
 
 async fn fetch_current_assistant_profiles(
@@ -3640,10 +3707,10 @@ async fn send_current_assistant_json<T>(
 where
     T: DeserializeOwned,
 {
+    let session = AssistantSession::from_env(token)?;
     let client = build_client()?;
-    let response = client
-        .request(method, http::kagi_assistant_url(path))
-        .header(header::COOKIE, format!("kagi_session={token}"))
+    let response = session
+        .request(&client, method, path)
         .header(header::ACCEPT, "application/json")
         .header(header::CONTENT_TYPE, "application/json")
         .json(payload)
@@ -3651,7 +3718,7 @@ where
         .await
         .map_err(map_transport_error)?;
 
-    read_current_assistant_json_response(response, surface, token).await
+    read_current_assistant_json_response(response, surface, &session.secrets()).await
 }
 
 async fn delete_current_assistant_resource(
@@ -3659,10 +3726,10 @@ async fn delete_current_assistant_resource(
     token: &str,
     surface: &str,
 ) -> Result<(), KagiError> {
+    let session = AssistantSession::from_env(token)?;
     let client = build_client()?;
-    let response = client
-        .delete(http::kagi_assistant_url(path))
-        .header(header::COOKIE, format!("kagi_session={token}"))
+    let response = session
+        .request(&client, Method::DELETE, path)
         .header(header::ACCEPT, "application/json")
         .send()
         .await
@@ -3690,27 +3757,27 @@ async fn delete_current_assistant_resource(
     if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
         return Err(KagiError::Auth(format!(
             "invalid or expired Kagi session token for {surface}: HTTP {status}{}",
-            assistant_error_suffix(&body)
+            assistant_error_suffix(&body, &session.secrets())
         )));
     }
 
     if status.is_client_error() {
         return Err(KagiError::Config(format!(
             "Kagi {surface} request rejected: HTTP {status}{}",
-            assistant_error_suffix(&body)
+            assistant_error_suffix(&body, &session.secrets())
         )));
     }
 
     if status.is_server_error() {
         return Err(KagiError::Network(format!(
             "Kagi {surface} server error: HTTP {status}{}",
-            assistant_error_suffix(&body)
+            assistant_error_suffix(&body, &session.secrets())
         )));
     }
 
     Err(KagiError::Network(format!(
         "unexpected Kagi {surface} response status: HTTP {status}{}",
-        assistant_error_suffix(&body)
+        assistant_error_suffix(&body, &session.secrets())
     )))
 }
 
@@ -3718,7 +3785,7 @@ async fn delete_current_assistant_resource(
 async fn read_current_assistant_json_response<T>(
     response: reqwest::Response,
     surface: &str,
-    token: &str,
+    secrets: &[&str],
 ) -> Result<T, KagiError>
 where
     T: DeserializeOwned,
@@ -3730,7 +3797,7 @@ where
     if status.is_success() {
         // Conversation JSON may contain complete HTML examples. Parse it before inspecting HTML.
         return serde_json::from_str(&body).map_err(|error| {
-            let detail = assistant_response_detail(&body, token);
+            let detail = assistant_response_detail(&body, secrets);
             if let Some(value) = serde_json::from_str::<Value>(&body).ok()
                 && assistant_error_detail(&value).is_some()
             {
@@ -3748,11 +3815,11 @@ where
             }
             KagiError::Parse(format!(
                 "failed to parse {surface} response: HTTP {status}; {}",
-                redact_assistant_detail(&error.to_string(), token)
+                redact_assistant_detail(&error.to_string(), secrets)
             ))
         });
     }
-    let detail = assistant_response_detail(&body, token);
+    let detail = assistant_response_detail(&body, secrets);
     if status == StatusCode::UNAUTHORIZED {
         return Err(KagiError::Auth(format!(
             "Kagi {surface} request unauthorized: HTTP {status}{detail}; this response alone does not establish that the session token expired"
@@ -3768,13 +3835,12 @@ where
     )))
 }
 
-/// Redact the supplied credential, collapse whitespace and bound an upstream error description.
-fn redact_assistant_detail(detail: &str, token: &str) -> String {
-    let redacted = if token.is_empty() {
-        detail.to_string()
-    } else {
-        detail.replace(token, "[redacted]")
-    };
+/// Redact the supplied credentials, collapse whitespace and bound an upstream error description.
+fn redact_assistant_detail(detail: &str, secrets: &[&str]) -> String {
+    let mut redacted = detail.to_owned();
+    for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
+        redacted = redacted.replace(secret, "[redacted]");
+    }
     let compact = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut bounded: String = compact.chars().take(500).collect();
     if compact.chars().count() > 500 {
@@ -3784,7 +3850,7 @@ fn redact_assistant_detail(detail: &str, token: &str) -> String {
 }
 
 /// Extract a useful error message while keeping upstream diagnostics bounded and session-redacted.
-fn assistant_response_detail(body: &str, token: &str) -> String {
+fn assistant_response_detail(body: &str, secrets: &[&str]) -> String {
     let detail = serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|value| assistant_error_detail(&value))
@@ -3795,7 +3861,7 @@ fn assistant_response_detail(body: &str, token: &str) -> String {
                 body.to_string()
             }
         });
-    let detail = redact_assistant_detail(&detail, token);
+    let detail = redact_assistant_detail(&detail, secrets);
     if detail.is_empty() {
         String::new()
     } else {
@@ -3905,12 +3971,17 @@ fn assistant_json_error(body: &str, surface: &str) -> Option<KagiError> {
         .map(|detail| KagiError::Config(format!("Kagi {surface} returned an error: {detail}")))
 }
 
-fn assistant_error_suffix(body: &str) -> String {
+fn assistant_error_suffix(body: &str, secrets: &[&str]) -> String {
     serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|value| assistant_error_detail(&value))
-        .map(|detail| format!("; response body: {detail}"))
-        .unwrap_or_else(|| format_client_error_suffix(body))
+        .map(|detail| {
+            format!(
+                "; response body: {}",
+                redact_assistant_detail(&detail, secrets)
+            )
+        })
+        .unwrap_or_else(|| format_client_error_suffix_redacting(body, secrets))
 }
 
 fn assistant_error_detail(value: &Value) -> Option<String> {
@@ -5257,7 +5328,11 @@ impl CurrentAssistantPromptParser {
         }
     }
 
-    fn apply_event(&mut self, event: CurrentAssistantTurnEvent) -> Result<(), KagiError> {
+    fn apply_event(
+        &mut self,
+        event: CurrentAssistantTurnEvent,
+        secrets: &[&str],
+    ) -> Result<(), KagiError> {
         let payload = event.payload;
         match event.kind.as_str() {
             "node.created" => {
@@ -5299,7 +5374,10 @@ impl CurrentAssistantPromptParser {
                 }
                 let completed: CurrentAssistantTurnCompletedPayload =
                     serde_json::from_value(payload).map_err(|error| {
-                        KagiError::Parse(format!("failed to parse Assistant turn usage: {error}"))
+                        KagiError::Parse(format!(
+                            "failed to parse Assistant turn usage: {}",
+                            redact_assistant_detail(&error.to_string(), secrets)
+                        ))
                     })?;
                 if let Some(usage) = completed.usage {
                     self.message.usage = Some(AssistantUsage {
@@ -5325,8 +5403,9 @@ impl CurrentAssistantPromptParser {
                     .and_then(Value::as_str)
                     .unwrap_or("unknown error");
                 return Err(KagiError::Config(format!(
-                    "Kagi Assistant turn {}: {code}",
-                    event.kind.trim_start_matches("turn.")
+                    "Kagi Assistant turn {}: {}",
+                    event.kind.trim_start_matches("turn."),
+                    redact_assistant_detail(code, secrets)
                 )));
             }
             _ => {}
@@ -5337,6 +5416,7 @@ impl CurrentAssistantPromptParser {
     fn process_sse_frame(
         &mut self,
         frame: &str,
+        secrets: &[&str],
     ) -> Result<Option<AssistantPromptStreamEvent>, KagiError> {
         let payload = frame
             .lines()
@@ -5350,11 +5430,12 @@ impl CurrentAssistantPromptParser {
         let frame: CurrentAssistantTurnStreamFrame =
             serde_json::from_str(&payload).map_err(|error| {
                 KagiError::Parse(format!(
-                    "failed to parse Assistant prompt stream frame: {error}"
+                    "failed to parse Assistant prompt stream frame: {}",
+                    redact_assistant_detail(&error.to_string(), secrets)
                 ))
             })?;
         if let Some(error) = frame.error.filter(|error| !error.trim().is_empty()) {
-            return Err(KagiError::Config(error));
+            return Err(KagiError::Config(redact_assistant_detail(&error, secrets)));
         }
         if let Some(title) = frame.title {
             self.thread.title = title;
@@ -5362,7 +5443,7 @@ impl CurrentAssistantPromptParser {
         let Some(event) = frame.event.filter(|_| !self.completed) else {
             return Ok(None);
         };
-        self.apply_event(event)?;
+        self.apply_event(event, secrets)?;
 
         let (md_delta, rendered) = number_citation_markers(
             &self.pending,
@@ -6096,12 +6177,12 @@ mod tests {
 
     struct ScopedEnvVar {
         key: &'static str,
-        previous: Option<String>,
+        previous: Option<std::ffi::OsString>,
     }
 
     impl ScopedEnvVar {
         fn set(key: &'static str, value: &str) -> Self {
-            let previous = std::env::var(key).ok();
+            let previous = std::env::var_os(key);
             unsafe { std::env::set_var(key, value) }
 
             Self { key, previous }
@@ -6119,6 +6200,13 @@ mod tests {
 
     fn set_env_var(key: &'static str, value: &str) -> ScopedEnvVar {
         ScopedEnvVar::set(key, value)
+    }
+
+    fn set_assistant_test_env(base_url: &str) -> [ScopedEnvVar; 2] {
+        [
+            set_env_var("KAGI_ASSISTANT_BASE_URL", base_url),
+            set_env_var("KAGI_ASSISTANT_SESSION", ""),
+        ]
     }
 
     fn sample_translate_request() -> TranslateCommandRequest {
@@ -6639,7 +6727,7 @@ mod tests {
         });
 
         let _env_guard = lock_env();
-        let _base_url_env = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let response = execute_assistant_thread_list("test-session")
             .await
             .expect("thread list should succeed");
@@ -6784,7 +6872,7 @@ mod tests {
         });
 
         let _env_guard = lock_env();
-        let _base_url_env = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let response = execute_assistant_thread_get(
             "https://assistant.kagi.com/chat/thread-1/branch-1",
             "test-session",
@@ -6830,7 +6918,7 @@ mod tests {
         });
 
         let _env_guard = lock_env();
-        let _base_url_env = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let error = execute_assistant_thread_delete("thread-1", "test-session")
             .await
             .expect_err("HTML success body should not be accepted as a delete");
@@ -6865,6 +6953,42 @@ mod tests {
         assert!(pending.is_empty());
     }
 
+    #[test]
+    fn assistant_sse_errors_redact_both_session_cookies() {
+        let conversation = serde_json::from_value(json!({
+            "uuid": "thread",
+            "title": "New chat",
+            "created_at": "2026-07-25T00:00:00Z",
+            "updated_at": "2026-07-25T00:00:00Z"
+        }))
+        .unwrap();
+        let mut parser = super::CurrentAssistantPromptParser::new(
+            conversation,
+            "branch".into(),
+            "turn".into(),
+            "prompt".into(),
+            None,
+            None,
+        );
+        let secrets = ["assistant-secret", "kagi-secret"];
+        let echoed = "assistant-secret and kagi-secret";
+        for value in [
+            json!({"error": echoed}),
+            json!({"event": {"type": "turn.failed", "payload": {"error_code": echoed}}}),
+            json!(echoed),
+            json!({"event": {"type": "turn.completed", "payload": {"usage": echoed}}}),
+        ] {
+            let error = parser
+                .process_sse_frame(&format!("data: {value}"), &secrets)
+                .expect_err("frame should fail");
+            let message = error.to_string();
+            assert!(message.contains("[redacted]"), "{message}");
+            for secret in secrets {
+                assert!(!message.contains(secret), "{message}");
+            }
+        }
+    }
+
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn rejects_missing_assistant_attachment_before_creating_conversation() {
@@ -6878,7 +7002,7 @@ mod tests {
         });
         let missing = PathBuf::from("/tmp/definitely-missing-kagi-assistant-attachment.txt");
         let _env_guard = lock_env();
-        let _base_url_env = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let error = execute_assistant_prompt(
             &AssistantPromptRequest {
                 query: "hello".to_string(),
@@ -6938,7 +7062,7 @@ mod tests {
         fs::write(&attachment_path, "attached-note").expect("attachment should write");
 
         let _env_guard = lock_env();
-        let _base_url_env = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let response = execute_assistant_prompt(
             &AssistantPromptRequest {
                 query: "Reply with exactly: attached-note".to_string(),
@@ -6991,7 +7115,7 @@ mod tests {
                 .body(v2_text_turn_frames("turn-delayed", "delayed-ok"));
         });
         let _env_guard = lock_env();
-        let _base_url_env = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let response = execute_assistant_prompt(
             &AssistantPromptRequest {
                 query: "Hello".to_string(),
@@ -7084,7 +7208,7 @@ mod tests {
         let parsed: Value = read_current_assistant_json_response(
             response,
             "Assistant conversation init",
-            "test-session",
+            &["test-session"],
         )
         .await
         .unwrap();
@@ -7110,7 +7234,7 @@ mod tests {
             let error = read_current_assistant_json_response::<Value>(
                 response,
                 "Assistant conversation init",
-                "secret-session",
+                &["secret-session"],
             )
             .await
             .unwrap_err();
@@ -7143,7 +7267,7 @@ mod tests {
             read_current_assistant_json_response::<CurrentAssistantConversationInitResponse>(
                 response,
                 "Assistant conversation init",
-                "secret-session",
+                &["secret-session"],
             )
             .await
             .unwrap_err();
@@ -7167,7 +7291,7 @@ mod tests {
                 .json_body(json!({"turns":[turn.clone()], "has_more":true}));
         });
         let _guard = lock_env();
-        let _base = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let branch = CurrentAssistantBranch {
             uuid: "branch-1".into(),
             is_default: true,
@@ -7229,7 +7353,7 @@ mod tests {
         let error = read_current_assistant_json_response::<Value>(
             response,
             "Assistant conversation init",
-            "test-session",
+            &["test-session"],
         )
         .await
         .unwrap_err();
@@ -7240,7 +7364,7 @@ mod tests {
         let value: Value = read_current_assistant_json_response(
             response,
             "Assistant conversation init",
-            "test-session",
+            &["test-session"],
         )
         .await
         .unwrap();
@@ -7254,7 +7378,7 @@ mod tests {
             "<!doctype html><html><div class=\"{}\">Conversation unavailable secret-session</div></html>",
             "x".repeat(900)
         );
-        let detail = super::assistant_response_detail(&html, "secret-session");
+        let detail = super::assistant_response_detail(&html, &["secret-session"]);
         assert!(detail.contains("Conversation unavailable [redacted]"));
         assert!(!detail.contains("secret-session"));
         assert!(!detail.contains("<div"));
@@ -7360,7 +7484,7 @@ mod tests {
         });
 
         let _env_guard = lock_env();
-        let _base_url_env = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let mut streamed = String::new();
         let mut streamed_ids = Vec::new();
         let response = execute_assistant_prompt_stream(
