@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.24.3]
+
 ### Fixed
 
 - `kagi assistant` and `kagi ask-page` send the browser's `assistant_session` cookie when `KAGI_ASSISTANT_SESSION` is set, fixing HTTP 401 on Assistant sessions that require both cookies.
