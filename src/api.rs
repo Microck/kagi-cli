@@ -6177,12 +6177,12 @@ mod tests {
 
     struct ScopedEnvVar {
         key: &'static str,
-        previous: Option<String>,
+        previous: Option<std::ffi::OsString>,
     }
 
     impl ScopedEnvVar {
         fn set(key: &'static str, value: &str) -> Self {
-            let previous = std::env::var(key).ok();
+            let previous = std::env::var_os(key);
             unsafe { std::env::set_var(key, value) }
 
             Self { key, previous }
@@ -6200,6 +6200,13 @@ mod tests {
 
     fn set_env_var(key: &'static str, value: &str) -> ScopedEnvVar {
         ScopedEnvVar::set(key, value)
+    }
+
+    fn set_assistant_test_env(base_url: &str) -> [ScopedEnvVar; 2] {
+        [
+            set_env_var("KAGI_ASSISTANT_BASE_URL", base_url),
+            set_env_var("KAGI_ASSISTANT_SESSION", ""),
+        ]
     }
 
     fn sample_translate_request() -> TranslateCommandRequest {
@@ -6720,7 +6727,7 @@ mod tests {
         });
 
         let _env_guard = lock_env();
-        let _base_url_env = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let response = execute_assistant_thread_list("test-session")
             .await
             .expect("thread list should succeed");
@@ -6865,7 +6872,7 @@ mod tests {
         });
 
         let _env_guard = lock_env();
-        let _base_url_env = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let response = execute_assistant_thread_get(
             "https://assistant.kagi.com/chat/thread-1/branch-1",
             "test-session",
@@ -6911,7 +6918,7 @@ mod tests {
         });
 
         let _env_guard = lock_env();
-        let _base_url_env = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let error = execute_assistant_thread_delete("thread-1", "test-session")
             .await
             .expect_err("HTML success body should not be accepted as a delete");
@@ -6995,7 +7002,7 @@ mod tests {
         });
         let missing = PathBuf::from("/tmp/definitely-missing-kagi-assistant-attachment.txt");
         let _env_guard = lock_env();
-        let _base_url_env = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let error = execute_assistant_prompt(
             &AssistantPromptRequest {
                 query: "hello".to_string(),
@@ -7055,7 +7062,7 @@ mod tests {
         fs::write(&attachment_path, "attached-note").expect("attachment should write");
 
         let _env_guard = lock_env();
-        let _base_url_env = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let response = execute_assistant_prompt(
             &AssistantPromptRequest {
                 query: "Reply with exactly: attached-note".to_string(),
@@ -7108,7 +7115,7 @@ mod tests {
                 .body(v2_text_turn_frames("turn-delayed", "delayed-ok"));
         });
         let _env_guard = lock_env();
-        let _base_url_env = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let response = execute_assistant_prompt(
             &AssistantPromptRequest {
                 query: "Hello".to_string(),
@@ -7284,7 +7291,7 @@ mod tests {
                 .json_body(json!({"turns":[turn.clone()], "has_more":true}));
         });
         let _guard = lock_env();
-        let _base = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let branch = CurrentAssistantBranch {
             uuid: "branch-1".into(),
             is_default: true,
@@ -7477,7 +7484,7 @@ mod tests {
         });
 
         let _env_guard = lock_env();
-        let _base_url_env = set_env_var("KAGI_ASSISTANT_BASE_URL", &server.base_url());
+        let _assistant_env = set_assistant_test_env(&server.base_url());
         let mut streamed = String::new();
         let mut streamed_ids = Vec::new();
         let response = execute_assistant_prompt_stream(
