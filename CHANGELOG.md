@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.25.0]
+
 ### Added
 
 - Fetch later web search results with `kagi search --page 2` and a subscriber session.
