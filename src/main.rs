@@ -387,7 +387,8 @@ async fn run() -> Result<(), KagiError> {
                 no_personalized: args.no_personalized,
             };
             options.lens = resolve_search_lens_option(options.lens, profile.as_deref()).await?;
-            let request = build_search_request(args.query, &options);
+            let mut request = build_search_request(args.query, &options);
+            request.page = args.page;
             let format_str = args.format.to_string();
             if let Some(follow_count) = args.follow {
                 run_search_follow(request, follow_count, args.limit, profile.as_deref()).await
@@ -586,7 +587,8 @@ async fn run() -> Result<(), KagiError> {
                             }
                             AssistantThreadExportFormat::Json => {
                                 let response =
-                                    execute_assistant_thread_get(&export.thread_id, &token).await?;
+                                    api::export_assistant_thread_json(&export.thread_id, &token)
+                                        .await?;
                                 print_json(&response)
                             }
                         },
@@ -5402,7 +5404,7 @@ async fn mcp_assistant_thread_export(
             .await?
             .markdown),
         "json" => mcp_output(
-            &execute_assistant_thread_get(&thread_id, &token).await?,
+            &api::export_assistant_thread_json(&thread_id, &token).await?,
             OutputFormat::Json,
         ),
         other => Err(KagiError::Config(format!(
@@ -6430,6 +6432,8 @@ mod tests {
                 folder_ids: vec![],
             },
             message: AssistantMessage {
+                thinking: None,
+                events: None,
                 id: "msg-1".to_string(),
                 thread_id: "thread-1".to_string(),
                 created_at: "2026-03-16T06:19:07Z".to_string(),

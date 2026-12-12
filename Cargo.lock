@@ -1177,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "kagi"
-version = "0.24.3"
+version = "0.25.0"
 dependencies = [
  "clap",
  "clap_complete",
