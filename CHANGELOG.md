@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Changed
+
+- Building or testing the CLI from source now requires Rust 1.95 or later.
+
 ## [0.25.0]
 
 ### Added
