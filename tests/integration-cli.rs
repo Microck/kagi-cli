@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
@@ -21,6 +22,7 @@ fn run_kagi(args: &[&str], envs: &[(&str, &str)], cwd: &Path) -> Output {
         "KAGI_API_KEY",
         "KAGI_API_TOKEN",
         "KAGI_SESSION_TOKEN",
+        "KAGI_ASSISTANT_SESSION",
         "KAGI_BASE_URL",
         "KAGI_ASSISTANT_BASE_URL",
         "KAGI_ASSISTANT_API_BASE_URL",
@@ -58,6 +60,7 @@ fn run_kagi_with_stdin(args: &[&str], stdin: &str, envs: &[(&str, &str)], cwd: &
         "KAGI_API_KEY",
         "KAGI_API_TOKEN",
         "KAGI_SESSION_TOKEN",
+        "KAGI_ASSISTANT_SESSION",
         "KAGI_BASE_URL",
         "KAGI_ASSISTANT_BASE_URL",
         "KAGI_ASSISTANT_API_BASE_URL",
@@ -2141,6 +2144,77 @@ fn news_command_resolves_category_and_prints_json() {
 }
 
 #[test]
+fn assistant_thread_list_sends_configured_session_cookie() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for connection in listener.incoming().take(6) {
+            let mut connection = connection.unwrap();
+            connection
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut headers = BufReader::new(&mut connection).lines().map(Result::unwrap);
+            let request = headers.next().unwrap();
+            let mut cookies = String::new();
+            for line in headers.take_while(|line| !line.is_empty()) {
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("cookie")
+                {
+                    cookies = value.trim().to_owned();
+                }
+            }
+            let (status, body) = match request.as_str() {
+                "GET /api/folders HTTP/1.1" => ("200 OK", "[]"),
+                "GET /api/conversations?limit=100&all=true HTTP/1.1" => {
+                    if cookies == "kagi_session=test-session; assistant_session=assistant-secret" {
+                        ("200 OK", r#"{"items":[],"has_more":false}"#)
+                    } else {
+                        ("401 Unauthorized", cookies.as_str())
+                    }
+                }
+                _ => panic!("unexpected request: {request}"),
+            };
+            write!(
+                connection,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+
+    let tempdir = TempDir::new().unwrap();
+    let args = ["assistant", "thread", "list", "--error-format", "json"];
+    let mut env = [
+        ("KAGI_SESSION_TOKEN", "test-session"),
+        ("KAGI_ASSISTANT_BASE_URL", base_url.as_str()),
+        ("KAGI_ASSISTANT_SESSION", "assistant-secret"),
+    ];
+    let output = run_kagi(&args, &env[..2], tempdir.path());
+    assert!(!output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stderr).unwrap()["http_status"],
+        401
+    );
+
+    let output = run_kagi(&args, &env, tempdir.path());
+    assert_success(&output);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["threads"],
+        json!([])
+    );
+
+    env[2].1 = "expired-assistant-secret";
+    let output = run_kagi(&args, &env, tempdir.path());
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("test-session"));
+    assert!(!stderr.contains("expired-assistant-secret"));
+    assert!(stderr.contains("assistant_session=[redacted]"));
+    server.join().unwrap();
+}
+
+#[test]
 fn assistant_thread_list_paginates_with_cursor_id() {
     let server = MockServer::start();
     let _folders = server.mock(|when, then| {
@@ -3785,7 +3859,7 @@ fn mcp_assistant_thread_export_json_overrides_default_output() {
                     "updated_at": "2026-03-16T06:20:07Z"
                 },
                 "branches": [],
-                "turns": [{"uuid": "msg-user", "role": "user", "content": "Hello", "created_at": "2026-03-16T06:19:07Z"}, {"uuid": "msg-assistant", "role": "assistant", "content": "Hello back", "html_content": "<p>Hello back</p>", "created_at": "2026-03-16T06:20:07Z", "input_tokens": 4314, "output_tokens": 2, "cost_usd": 0.006192, "references": []}], "turns_has_more": false
+                "turns": [{"uuid": "msg-user", "role": "user", "content": "Hello", "created_at": "2026-03-16T06:19:07Z"}, {"uuid": "msg-assistant", "role": "assistant", "content": "Hello back", "thinking":"Plan", "events":[{"type":"node.created","node_id":"tool","payload":{"kind":"activity","type":"tool_call","tool_name":"search"}}], "html_content": "<p>Hello back</p>", "created_at": "2026-03-16T06:20:07Z", "input_tokens": 4314, "output_tokens": 2, "cost_usd": 0.006192, "references": []}], "turns_has_more": false
             }));
     });
 
@@ -3821,6 +3895,11 @@ fn mcp_assistant_thread_export_json_overrides_default_output() {
     assert_eq!(body["thread"]["id"], "thread-1");
     assert_eq!(body["messages"][0]["prompt"], "Hello");
     assert_eq!(body["messages"][0]["markdown"], "Hello back");
+    assert_eq!(body["messages"][0]["thinking"], "Plan");
+    assert_eq!(
+        body["messages"][0]["events"][0]["payload"]["tool_name"],
+        "search"
+    );
     assert_eq!(body["messages"][0]["usage"]["prompt_tokens"], 4314);
     assert_eq!(body["messages"][0]["usage"]["completion_tokens"], 2);
     assert_eq!(body["messages"][0]["usage"]["total_tokens"], 4316);

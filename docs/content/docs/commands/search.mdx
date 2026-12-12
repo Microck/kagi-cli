@@ -203,6 +203,10 @@ kagi search "rust async runtime tradeoffs" --follow 3
 
 `--follow` requires `KAGI_SESSION_TOKEN` because it uses the subscriber summarizer.
 
+### `--page <N>`
+
+Fetch one web search page, starting at 1. Later pages require a subscriber session. Use `kagi search "searxng" --page 2` for the next page. Beyond the last page, the result list is empty. `--limit` applies within the selected page.
+
 ### `--limit <N>`
 
 Cap the number of results returned. On the V1 API path this is sent as the OpenAPI `limit` field. On the subscriber web-product path, truncation happens locally after Kagi's response is received. Combine with `--follow` to summarize only the top of the capped list.

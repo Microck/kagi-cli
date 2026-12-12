@@ -33,7 +33,7 @@ kagi assistant custom delete <ID_OR_NAME>
 
 **Required:** `KAGI_SESSION_TOKEN`
 
-The Assistant feature uses Kagi's authenticated web-product flow, not the paid public API token path.
+If the Assistant returns HTTP 401 with a working `KAGI_SESSION_TOKEN`, sign in to Kagi in your browser and open the Assistant. In your browser's developer tools, find `assistant_session` in the cookies for `kagi.com`. Set `KAGI_ASSISTANT_SESSION` to the cookie value in the environment where you run the CLI. Keep both values private. The CLI sends the extra cookie only to the configured Assistant endpoint.
 
 ## Prompt Mode
 
@@ -217,7 +217,7 @@ kagi assistant thread delete "$THREAD_ID"
 
 ### `kagi assistant thread export <THREAD_ID_OR_CHAT_URL>`
 
-Export one thread as markdown to stdout.
+Export one thread as markdown to stdout. Each turn includes thinking and tool activity when Kagi supplies them. Review tool inputs and results before sharing an export.
 
 ```bash
 kagi assistant thread export "$THREAD_ID"
@@ -225,7 +225,7 @@ kagi assistant thread export "$THREAD_ID"
 
 ### `kagi assistant thread export <THREAD_ID_OR_CHAT_URL> --format json`
 
-Return the thread as structured JSON instead of markdown. This emits the same envelope shape as `thread get`.
+Return the thread as structured JSON instead of markdown. JSON export uses the `thread get` envelope and adds optional `thinking` and ordered `events` to assistant replies. Export fetches missing or truncated event logs separately. If Kagi cannot return a full log, export reports an error.
 
 ```bash
 kagi assistant thread export "$THREAD_ID" --format json

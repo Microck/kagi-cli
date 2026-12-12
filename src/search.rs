@@ -27,6 +27,7 @@ const UNAUTHENTICATED_MARKERS: [&str; 3] = [
 /// Parameters for a Kagi search API request.
 pub struct SearchRequest {
     pub query: String,
+    pub page: std::num::NonZeroU32,
     pub lens: Option<String>,
     pub region: Option<String>,
     pub time_filter: Option<String>,
@@ -46,6 +47,7 @@ impl SearchRequest {
     pub fn new(query: impl Into<String>) -> Self {
         Self {
             query: query.into(),
+            page: std::num::NonZeroU32::MIN,
             lens: None,
             region: None,
             time_filter: None,
@@ -144,7 +146,8 @@ impl SearchRequest {
     /// Region and absolute date filters are part of the current `/api/v1/search`
     /// request schema, so they do not force the legacy HTML/session path.
     pub fn requires_session_auth(&self) -> bool {
-        self.lens.is_some()
+        self.page.get() > 1
+            || self.lens.is_some()
             || self.time_filter.is_some()
             || self.order.is_some()
             || self.verbatim.unwrap_or(false)
@@ -610,6 +613,10 @@ fn build_search_query_params(
 
     let mut query_params = vec![("q", request.query.trim().to_string())];
 
+    if request.page.get() > 1 {
+        query_params.push(("p", "1".into()));
+        query_params.push(("piece", request.page.to_string()));
+    }
     if let Some(lens) = trimmed_optional(request.lens.as_deref()) {
         query_params.push(("l", lens.to_string()));
     }
@@ -874,6 +881,25 @@ mod tests {
         assert_eq!(request.query, "rust lang");
         assert_eq!(request.lens, Some("2".to_string()));
         assert!(request.requires_session_auth());
+    }
+
+    #[test]
+    fn later_pages_use_subscriber_pagination() {
+        let mut request = SearchRequest::new("rust");
+        assert_eq!(
+            build_search_query_params(&request).unwrap(),
+            [("q", "rust".into())]
+        );
+        request.page = std::num::NonZeroU32::new(3).unwrap();
+        assert!(request.requires_session_auth());
+        assert_eq!(
+            build_search_query_params(&request).unwrap(),
+            [
+                ("q", "rust".into()),
+                ("p", "1".into()),
+                ("piece", "3".into())
+            ]
+        );
     }
 
     #[test]
