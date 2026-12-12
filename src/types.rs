@@ -457,6 +457,10 @@ pub struct AssistantUsage {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 /// A single message within an assistant thread.
 pub struct AssistantMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<Value>>,
     pub id: String,
     pub thread_id: String,
     pub created_at: String,

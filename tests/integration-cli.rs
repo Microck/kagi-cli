@@ -3859,7 +3859,7 @@ fn mcp_assistant_thread_export_json_overrides_default_output() {
                     "updated_at": "2026-03-16T06:20:07Z"
                 },
                 "branches": [],
-                "turns": [{"uuid": "msg-user", "role": "user", "content": "Hello", "created_at": "2026-03-16T06:19:07Z"}, {"uuid": "msg-assistant", "role": "assistant", "content": "Hello back", "html_content": "<p>Hello back</p>", "created_at": "2026-03-16T06:20:07Z", "input_tokens": 4314, "output_tokens": 2, "cost_usd": 0.006192, "references": []}], "turns_has_more": false
+                "turns": [{"uuid": "msg-user", "role": "user", "content": "Hello", "created_at": "2026-03-16T06:19:07Z"}, {"uuid": "msg-assistant", "role": "assistant", "content": "Hello back", "thinking":"Plan", "events":[{"type":"node.created","node_id":"tool","payload":{"kind":"activity","type":"tool_call","tool_name":"search"}}], "html_content": "<p>Hello back</p>", "created_at": "2026-03-16T06:20:07Z", "input_tokens": 4314, "output_tokens": 2, "cost_usd": 0.006192, "references": []}], "turns_has_more": false
             }));
     });
 
@@ -3895,6 +3895,11 @@ fn mcp_assistant_thread_export_json_overrides_default_output() {
     assert_eq!(body["thread"]["id"], "thread-1");
     assert_eq!(body["messages"][0]["prompt"], "Hello");
     assert_eq!(body["messages"][0]["markdown"], "Hello back");
+    assert_eq!(body["messages"][0]["thinking"], "Plan");
+    assert_eq!(
+        body["messages"][0]["events"][0]["payload"]["tool_name"],
+        "search"
+    );
     assert_eq!(body["messages"][0]["usage"]["prompt_tokens"], 4314);
     assert_eq!(body["messages"][0]["usage"]["completion_tokens"], 2);
     assert_eq!(body["messages"][0]["usage"]["total_tokens"], 4316);
