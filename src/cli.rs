@@ -418,6 +418,10 @@ pub struct SkillPathArgs {
 #[derive(Debug, Args)]
 /// Arguments for the `search` subcommand.
 pub struct SearchArgs {
+    /// Web result page, starting at 1 (later pages require a subscriber session)
+    #[arg(long, default_value = "1", conflicts_with_all = ["news", "images"])]
+    pub page: std::num::NonZeroU32,
+
     /// Search query to send to Kagi
     #[arg(value_name = "QUERY", required = true)]
     pub query: String,
@@ -1996,6 +2000,7 @@ mod tests {
 
     fn sample_search_args(query: &str) -> SearchArgs {
         SearchArgs {
+            page: std::num::NonZeroU32::MIN,
             query: query.to_string(),
             format: OutputFormat::Json,
             no_color: false,
