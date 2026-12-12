@@ -387,7 +387,8 @@ async fn run() -> Result<(), KagiError> {
                 no_personalized: args.no_personalized,
             };
             options.lens = resolve_search_lens_option(options.lens, profile.as_deref()).await?;
-            let request = build_search_request(args.query, &options);
+            let mut request = build_search_request(args.query, &options);
+            request.page = args.page;
             let format_str = args.format.to_string();
             if let Some(follow_count) = args.follow {
                 run_search_follow(request, follow_count, args.limit, profile.as_deref()).await
