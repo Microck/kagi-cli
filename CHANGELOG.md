@@ -1,5 +1,29 @@
 ## [Unreleased]
 
+### Changed
+
+- Building or testing the CLI from source now requires Rust 1.95 or later.
+
+## [0.25.0]
+
+### Added
+
+- Fetch later web search results with `kagi search --page 2` and a subscriber session.
+- Assistant thread exports include saved thinking and tool calls in Markdown and JSON.
+
+## [0.24.3]
+
+### Fixed
+
+- `kagi assistant` and `kagi ask-page` send the browser's `assistant_session` cookie when `KAGI_ASSISTANT_SESSION` is set, fixing HTTP 401 on Assistant sessions that require both cookies.
+
+## [0.24.2]
+
+### Fixed
+
+- Documentation previews and browser checks now serve the static export, and demo images load without a Next.js image-optimization server.
+- `kagi usage` works when the Kagi interface language is not English or Norwegian. AI cost, account balance, renewal date and the daily usage table are read from the billing page's markup when their translated labels are not recognized, instead of failing with "did not contain recognized usage details".
+
 ## [0.24.1]
 
 ### Fixed
