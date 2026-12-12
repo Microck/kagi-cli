@@ -1,5 +1,18 @@
 ## [Unreleased]
 
+## [0.25.0]
+
+### Added
+
+- Fetch later web search results with `kagi search --page 2` and a subscriber session.
+- Assistant thread exports include saved thinking and tool calls in Markdown and JSON.
+
+## [0.24.3]
+
+### Fixed
+
+- `kagi assistant` and `kagi ask-page` send the browser's `assistant_session` cookie when `KAGI_ASSISTANT_SESSION` is set, fixing HTTP 401 on Assistant sessions that require both cookies.
+
 ## [0.24.2]
 
 ### Fixed
