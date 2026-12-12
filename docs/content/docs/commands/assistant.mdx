@@ -217,7 +217,7 @@ kagi assistant thread delete "$THREAD_ID"
 
 ### `kagi assistant thread export <THREAD_ID_OR_CHAT_URL>`
 
-Export one thread as markdown to stdout.
+Export one thread as markdown to stdout. Each turn includes thinking and tool activity when Kagi supplies them. Review tool inputs and results before sharing an export.
 
 ```bash
 kagi assistant thread export "$THREAD_ID"
@@ -225,7 +225,7 @@ kagi assistant thread export "$THREAD_ID"
 
 ### `kagi assistant thread export <THREAD_ID_OR_CHAT_URL> --format json`
 
-Return the thread as structured JSON instead of markdown. This emits the same envelope shape as `thread get`.
+Return the thread as structured JSON instead of markdown. JSON export uses the `thread get` envelope and adds optional `thinking` and ordered `events` to assistant replies. Export fetches missing or truncated event logs separately. If Kagi cannot return a full log, export reports an error.
 
 ```bash
 kagi assistant thread export "$THREAD_ID" --format json

@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+## [0.25.0]
+
+### Added
+
+- Fetch later web search results with `kagi search --page 2` and a subscriber session.
+- Assistant thread exports include saved thinking and tool calls in Markdown and JSON.
+
 ## [0.24.3]
 
 ### Fixed

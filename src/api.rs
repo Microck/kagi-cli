@@ -969,6 +969,21 @@ pub async fn execute_assistant_thread_get(
     thread_id: &str,
     token: &str,
 ) -> Result<AssistantThreadOpenResponse, KagiError> {
+    read_assistant_thread(thread_id, token, false).await
+}
+
+pub async fn export_assistant_thread_json(
+    thread_id: &str,
+    token: &str,
+) -> Result<AssistantThreadOpenResponse, KagiError> {
+    read_assistant_thread(thread_id, token, true).await
+}
+
+async fn read_assistant_thread(
+    thread_id: &str,
+    token: &str,
+    export: bool,
+) -> Result<AssistantThreadOpenResponse, KagiError> {
     let thread_ref = normalize_assistant_thread_ref(thread_id)?;
     let folders =
         fetch_current_assistant_json::<Vec<Value>>("/api/folders", token, "Assistant folders")
@@ -981,7 +996,7 @@ pub async fn execute_assistant_thread_get(
     )
     .await?;
     let branch = response.selected_branch();
-    let messages = fetch_current_assistant_messages(
+    let mut messages = fetch_current_assistant_messages(
         token,
         branch.as_ref(),
         CurrentAssistantMessagesPage {
@@ -991,6 +1006,31 @@ pub async fn execute_assistant_thread_get(
     )
     .await?;
 
+    for turn in &mut messages {
+        if !export {
+            turn.thinking = None;
+            turn.events = None;
+        } else if turn.role == "assistant" && (turn.events_truncated || turn.events.is_none()) {
+            let id = turn
+                .uuid
+                .as_deref()
+                .ok_or_else(|| KagiError::Parse("missing assistant turn id".into()))?;
+            validate_current_assistant_path_id("assistant turn id", id)?;
+            let full: CurrentAssistantMessage = fetch_current_assistant_json(
+                &format!("/api/v2/turns/{id}?include=events"),
+                token,
+                "Assistant turn export",
+            )
+            .await?;
+            if full.events_truncated || full.events.is_none() {
+                return Err(KagiError::Parse(format!(
+                    "incomplete event log for assistant turn {id}"
+                )));
+            }
+            turn.events = full.events;
+            turn.thinking = full.thinking.or(turn.thinking.take());
+        }
+    }
     Ok(response.into_thread_open_response(folders, branch, messages))
 }
 
@@ -1039,7 +1079,7 @@ pub async fn execute_assistant_thread_export(
     token: &str,
 ) -> Result<AssistantThreadExportResponse, KagiError> {
     let thread_ref = normalize_assistant_thread_ref(thread_id)?;
-    let response = execute_assistant_thread_get(thread_id, token).await?;
+    let response = export_assistant_thread_json(thread_id, token).await?;
 
     Ok(AssistantThreadExportResponse {
         thread_id: thread_ref.thread_id,
@@ -4364,6 +4404,32 @@ fn format_assistant_thread_markdown(response: &AssistantThreadOpenResponse) -> S
             markdown.push('\n');
         }
 
+        if let Some(thinking) = message.thinking.as_deref().filter(|s| !s.trim().is_empty()) {
+            markdown.push_str("\n## Thinking\n\n");
+            markdown.push_str(thinking);
+            markdown.push('\n');
+        }
+        let mut activity = HashSet::new();
+        let mut heading = false;
+        for event in message.events.iter().flatten() {
+            let payload = &event["payload"];
+            let id = event["node_id"].as_str();
+            if payload["kind"] == "activity" {
+                if let Some(id) = id {
+                    activity.insert(id);
+                }
+            } else if !id.is_some_and(|id| activity.contains(id)) {
+                continue;
+            }
+            if !heading {
+                markdown.push_str("\n## Activity\n\n");
+                heading = true;
+            }
+            markdown.push_str("    ");
+            markdown.push_str(&event.to_string());
+            markdown.push('\n');
+        }
+
         let reply = message
             .markdown
             .as_deref()
@@ -4951,6 +5017,8 @@ struct AssistantMessagePayload {
 #[cfg(test)]
 fn assistant_message_from_payload(payload: AssistantMessagePayload) -> AssistantMessage {
     AssistantMessage {
+        thinking: None,
+        events: None,
         id: payload.id,
         thread_id: payload.thread_id,
         created_at: payload.created_at,
@@ -5299,6 +5367,8 @@ impl CurrentAssistantPromptParser {
             folder_ids: conversation.folder_uuid.into_iter().collect(),
         };
         let message = AssistantMessage {
+            thinking: None,
+            events: None,
             id: turn_id,
             thread_id: thread.id.clone(),
             created_at: utc_timestamp(&conversation.updated_at),
@@ -5639,6 +5709,10 @@ impl CurrentAssistantConversation {
 
 #[derive(Debug, Clone, Deserialize)]
 struct CurrentAssistantMessage {
+    thinking: Option<String>,
+    events: Option<Vec<Value>>,
+    #[serde(default)]
+    events_truncated: bool,
     #[serde(default)]
     uuid: Option<String>,
     role: String,
@@ -5727,6 +5801,8 @@ fn current_message_pair_to_assistant_message(
     let profile = current_assistant_message_profile(&assistant);
     let usage = current_assistant_message_usage(&assistant);
     AssistantMessage {
+        thinking: assistant.thinking,
+        events: assistant.events,
         id: assistant.uuid.or(user.uuid).unwrap_or_default(),
         thread_id: thread_id.to_string(),
         created_at: assistant.created_at.or(user.created_at).unwrap_or_default(),
@@ -5750,6 +5826,8 @@ fn current_user_message_to_assistant_message(
     user: CurrentAssistantMessage,
 ) -> AssistantMessage {
     AssistantMessage {
+        thinking: None,
+        events: None,
         id: user.uuid.unwrap_or_default(),
         thread_id: thread_id.to_string(),
         created_at: user.created_at.unwrap_or_default(),
@@ -5775,6 +5853,8 @@ fn current_assistant_message_to_assistant_message(
     let profile = current_assistant_message_profile(&assistant);
     let usage = current_assistant_message_usage(&assistant);
     AssistantMessage {
+        thinking: assistant.thinking,
+        events: assistant.events,
         id: assistant.uuid.unwrap_or_default(),
         thread_id: thread_id.to_string(),
         created_at: assistant.created_at.unwrap_or_default(),
