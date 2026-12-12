@@ -69,6 +69,21 @@ The billing allowance follows the account billing period. The daily table is
 the calendar-month view shown by Kagi and may not cover the same date range.
 The command reports both values without treating them as equivalent.
 
+## Interface language
+
+The billing page labels follow the account's Kagi interface language. The
+command recognizes the English labels and, via the markup itself, any other
+language:
+
+- the AI cost box is the one holding `$used/limit`
+- the account balance is a bare-currency box such as `$0.07`
+- the renewal date is the date in the box footer
+- the daily table is read in Kagi's fixed date, searches, AI cost column order
+  even when its titles are translated
+
+Recognized labels still take precedence, so the output does not depend on which
+fallback was used.
+
 ## Authentication failures
 
 An expired session token normally redirects to Kagi sign-in. The command
