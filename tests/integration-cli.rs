@@ -83,13 +83,16 @@ fn run_kagi_with_stdin(args: &[&str], stdin: &str, envs: &[(&str, &str)], cwd: &
     }
 
     let mut child = command.spawn().expect("command should spawn");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin should be piped")
-        .write_all(stdin.as_bytes())
+    let mut pipe = child.stdin.take().expect("stdin should be piped");
+    let input = stdin.to_owned();
+    // Write on another thread so a full stdout pipe cannot deadlock the child.
+    let writer = std::thread::spawn(move || pipe.write_all(input.as_bytes()));
+    let output = child.wait_with_output().expect("command should run");
+    writer
+        .join()
+        .expect("stdin writer should not panic")
         .expect("stdin should write");
-    child.wait_with_output().expect("command should run")
+    output
 }
 
 fn isolate_command_home(command: &mut Command, cwd: &Path) {

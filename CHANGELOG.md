@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Fixed
+
+- MCP integration tests no longer hang when the CLI fills its output pipe while the test sends input.
+
 ## [0.25.1]
 
 ### Added
