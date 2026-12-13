@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.25.1]
+
 ### Added
 
 - The Homebrew formula installs bash, zsh, and fish completions.
