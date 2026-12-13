@@ -352,6 +352,7 @@ jobs:
 
             def install
               bin.install "kagi"
+              generate_completions_from_executable(bin/"kagi", "completion", "generate")
             end
 
             test do

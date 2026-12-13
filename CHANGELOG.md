@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- The Homebrew formula installs bash, zsh, and fish completions.
+
 ### Changed
 
 - Building or testing the CLI from source now requires Rust 1.95 or later.
