@@ -4204,6 +4204,8 @@ fn search_schema() -> Value {
             "cache_ttl": {"type": "integer", "minimum": 1},
             "follow": {"type": "integer", "minimum": 1},
             "limit": {"type": "integer", "minimum": 1},
+            "page": {"type": "integer", "minimum": 1, "maximum": u32::MAX,
+                     "description": "Web results only. Defaults to 1. Pages after 1 require a subscriber session."},
             "news": {"type": "boolean"}
         }),
         &["query"],
@@ -4987,15 +4989,24 @@ async fn mcp_search(
 ) -> Result<String, KagiError> {
     let format = mcp_output_format(arguments, &config.default_output_or(OutputFormat::Json))?;
     if mcp_bool(arguments, "news") {
+        if arguments.get("page").is_some() {
+            return Err(KagiError::Config(
+                "MCP argument `page` is for web search only".to_string(),
+            ));
+        }
         let token = resolve_session_token(profile)?;
         let request = mcp_news_search_request(arguments)?;
         let response = search::execute_news_search(&request, &token).await?;
         return format_news_search_response(&response, &format, false);
     }
 
+    let page = std::num::NonZeroU32::new(mcp_u32_or(arguments, "page", 1)?).ok_or_else(|| {
+        KagiError::Config("MCP argument `page` must be a positive integer".to_string())
+    })?;
     let mut options = mcp_search_options(arguments)?;
     options.lens = resolve_search_lens_option(options.lens, profile).await?;
-    let request = build_search_request(mcp_required_string(arguments, "query")?, &options);
+    let mut request = build_search_request(mcp_required_string(arguments, "query")?, &options);
+    request.page = page;
 
     if let Some(follow_count) = mcp_usize(arguments, "follow")? {
         let value = mcp_search_follow_value(request, follow_count, options.limit, profile).await?;

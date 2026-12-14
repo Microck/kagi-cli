@@ -2986,6 +2986,10 @@ fn mcp_tools_list_declares_input_schemas() {
         json!(["query"])
     );
     assert_eq!(
+        tool_named(tools, "kagi_search")["inputSchema"]["properties"]["page"]["minimum"],
+        1
+    );
+    assert_eq!(
         tool_named(tools, "kagi_quick")["inputSchema"]["required"],
         json!(["query"])
     );
@@ -3670,6 +3674,33 @@ fn mcp_extract_explicit_json_overrides_default_output() {
         response["result"]["structuredContent"]["data"][0]["markdown"],
         "# Article\n\nExtracted content."
     );
+}
+
+#[test]
+fn mcp_search_checks_web_pages_before_searching() {
+    let tempdir = TempDir::new().unwrap();
+    for (arguments, expected) in [
+        (json!({"query":"rust","page":0}), "positive integer"),
+        (
+            json!({"query":"rust","page":1,"news":true}),
+            "web search only",
+        ),
+        (
+            json!({"query":"rust","page":2}),
+            "requires KAGI_SESSION_TOKEN",
+        ),
+    ] {
+        let request = mcp_request(
+            json!(1),
+            "tools/call",
+            json!({"name":"kagi_search","arguments":arguments}),
+        );
+        let output = run_kagi_with_stdin(&["mcp"], &format!("{request}\n"), &[], tempdir.path());
+        assert_success(&output);
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let message = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(message.contains(expected), "{message}");
+    }
 }
 
 #[test]

@@ -202,6 +202,7 @@ server environment to apply a filter.
 Default read/query tools:
 
 - `kagi_search` and `kagi_batch_search` - web search, News-tab search, filters, lenses, snaps, dates, ordering, templates, follow summaries, cache options, and output formats.
+  For web results, pass `{"query":"rust","page":2}` to `kagi_search`. Pages start at 1. Later pages require a subscriber session. Omit `page` for news.
 - `kagi_summarize` - public API or subscriber summarizer with engine, summary type, target language, length, cache, and local cache options.
 - `kagi_extract` - Extract API markdown, JSON, compact JSON, or TOON output.
 - `kagi_quick` - Quick Answer with lens, cache, and output options.

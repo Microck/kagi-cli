@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+## [0.25.2]
+
+### Added
+
+- MCP clients can request later web results with `page` on `kagi_search` using a subscriber session.
+
 ### Fixed
 
 - MCP integration tests no longer hang when the CLI fills its output pipe while the test sends input.
