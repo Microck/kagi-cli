@@ -123,7 +123,7 @@ The npm package is a wrapper around the native release assets. If `npm/package.j
 
 ### Homebrew
 
-The authoritative formula lives in the companion tap repo `Microck/homebrew-kagi`. The checked-in `packaging/homebrew/Formula/kagi.rb` file in this repo is not the release source of truth.
+The authoritative formula lives in the companion tap repo `Microck/homebrew-kagi`. The release workflow generates it from the template in `.github/workflows/release.yml`. Change the formula there, because each release overwrites the copy in the tap.
 
 ### Scoop
 
